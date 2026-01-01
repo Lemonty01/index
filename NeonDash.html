@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Dash: Spacing Fix</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.60.0/phaser.min.js"></script>
+    <style>
+        body { margin: 0; background: #05050a; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
+        #game-container { border: 2px solid #066; border-radius: 10px; box-shadow: 0 0 20px rgba(0, 150, 150, 0.15); position: relative; }
+        #start-overlay { 
+            position: absolute; width: 100%; height: 100%; 
+            background: rgba(0, 0, 0, 0.95); display: flex; flex-direction: column; 
+            justify-content: center; align-items: center; z-index: 3000; cursor: pointer; 
+        }
+        .pulse { animation: pulse-animation 1.5s infinite; color: #0cc; font-size: 32px; font-weight: bold; text-shadow: 0 0 10px #0cc; }
+        @keyframes pulse-animation { 0% { opacity: 0.5; transform: scale(0.95); } 50% { opacity: 1; transform: scale(1); } 100% { opacity: 0.5; transform: scale(0.95); } }
+    </style>
+</head>
+<body>
+<div id="game-container">
+    <div id="start-overlay" onclick="startApp()">
+        <div class="pulse">START NEON DASH</div>
+    </div>
+</div>
+
+<script>
+let audioCtx, masterGain, menuMusicTimer, gameMusicTimer;
+
+function startApp() {
+    document.getElementById('start-overlay').style.display = 'none';
+    const scene = game.scene.scenes[0];
+    if (scene) scene.initAudio();
+}
+
+const config = {
+    type: Phaser.AUTO,
+    width: 800,
+    height: 400,
+    parent: 'game-container',
+    backgroundColor: '#030308',
+    physics: { default: 'arcade', arcade: { gravity: { y: 4800 }, tileBias: 64, fps: 60 } },
+    scene: { preload: preload, create: create, update: update }
+};
+
+const game = new Phaser.Game(config);
+
+let player, groundTile, bgGrid, obstacles, spikes, trail, scoreText, pauseUI, pauseBtn, menuItems = [];
+let bgTowersFar, bgTowersNear, bgFirstLayer, pauseText;
+let score = 0, isPlaying = false, isDead = false, isPaused = false;
+let playerColor = 0x00bbbb; 
+let speed, jumpForce = -1050, currentLvl, nextX;
+
+let colorPhases = [0x00bbbb, 0xbb00bb, 0x00bb00, 0xbb5500, 0xbbbb00];
+let currentPhaseIndex = 0;
+
+function preload() {
+    let g = this.make.graphics({x: 0, y: 0, add: false});
+    g.clear().lineStyle(6, 0xffffff).strokeRoundedRect(3, 3, 74, 74, 8)
+     .lineStyle(2, 0xffffff, 0.5).strokeRect(18, 18, 44, 44)
+     .fillStyle(0xffffff).fillRoundedRect(30, 30, 20, 20, 4);
+    g.generateTexture('player_hd', 80, 80);
+
+    g.clear().fillStyle(0x111122).lineStyle(3, 0xffffff, 0.3).fillRoundedRect(0, 0, 280, 60, 15).strokeRoundedRect(0, 0, 280, 60, 15).generateTexture('btn_hd', 280, 60);
+    g.clear().fillStyle(0xffffff, 0.4).lineStyle(4, 0xffffff).fillTriangle(4, 76, 40, 4, 76, 76).strokeTriangle(4, 76, 40, 4, 76, 76).generateTexture('spike', 80, 80);
+    g.clear().fillStyle(0xffffff, 0.25).lineStyle(4, 0xffffff, 0.6).strokeRect(2, 2, 76, 76).fillRect(2, 2, 76, 76).generateTexture('block', 80, 80);
+    g.clear().fillStyle(0xffffff).fillRect(0, 4, 800, 246).lineStyle(4, 0xffffff, 0.4).moveTo(0, 2).lineTo(800, 2).generateTexture('ground_tile', 800, 250);
+    g.clear().fillStyle(0xffffff).fillCircle(4, 4, 4).generateTexture('trail_dot', 8, 8);
+    g.clear().lineStyle(1.5, 0xffffff, 0.25).strokeRect(0, 0, 80, 80).generateTexture('grid_tex', 80, 80);
+    g.clear().fillStyle(0xffffff, 0.15).fillRect(0, 0, 60, 300).fillRect(100, 100, 40, 200).generateTexture('tower_layer', 160, 300);
+    g.clear().lineStyle(3, 0xffffff, 0.8).strokeRoundedRect(0, 0, 40, 40, 8).fillStyle(0xffffff).fillRect(12, 10, 6, 20).fillRect(22, 10, 6, 20).generateTexture('pause_icon', 40, 40);
+    g.clear().fillStyle(0xffffff, 1).fillRect(0,0,800,400).generateTexture('white_rect', 800, 400);
+}
+
+function playOsc(freq, type, gain, dur, time) {
+    if (!audioCtx || audioCtx.state !== 'running') return;
+    let o = audioCtx.createOscillator();
+    let g = audioCtx.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, time);
+    g.gain.setValueAtTime(gain, time);
+    g.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    o.connect(g); g.connect(masterGain);
+    o.start(time); o.stop(time + dur);
+}
+
+function create() {
+    this.initAudio = () => {
+        if (audioCtx) return;
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        masterGain = audioCtx.createGain(); masterGain.gain.value = 0.25; masterGain.connect(audioCtx.destination);
+        this.startMenuMusic();
+    };
+
+    this.startMenuMusic = () => {
+        if (menuMusicTimer) menuMusicTimer.remove();
+        let step = 0;
+        menuMusicTimer = this.time.addEvent({
+            delay: 200, callback: () => {
+                if (!isPlaying && !isPaused) {
+                    let t = audioCtx.currentTime;
+                    if (step % 4 === 0) playOsc(55, 'sine', 0.4, 0.5, t);
+                    if (step % 8 === 0) playOsc(110, 'triangle', 0.1, 1.5, t);
+                    if (step % 2 === 0) playOsc(12000, 'square', 0.02, 0.02, t);
+                    if (step % 4 === 2) playOsc(330, 'sine', 0.05, 0.2, t);
+                    step++;
+                }
+            }, loop: true
+        });
+    };
+
+    bgFirstLayer = this.add.image(400, 200, 'white_rect').setAlpha(0.03).setScrollFactor(0);
+    bgTowersFar = this.add.tileSprite(400, 230, 800, 300, 'tower_layer').setOrigin(0.5, 1).setAlpha(0.25).setScrollFactor(0);
+    bgTowersNear = this.add.tileSprite(400, 230, 800, 300, 'tower_layer').setOrigin(0.5, 1).setAlpha(0.4).setScale(1.3).setScrollFactor(0);
+    bgGrid = this.add.tileSprite(400, 200, 1600, 800, 'grid_tex').setAlpha(0.25).setScrollFactor(0);
+    groundTile = this.add.tileSprite(0, 227, 2000, 250, 'ground_tile').setOrigin(0, 0).setDepth(10).setScrollFactor(0);
+    
+    player = this.physics.add.sprite(200, 210, 'player_hd').setScale(0.5).setDepth(110).setTint(playerColor);
+    player.body.setAllowGravity(false);
+    
+    obstacles = this.physics.add.group();
+    spikes = this.physics.add.group();
+    let staticGround = this.physics.add.staticGroup();
+    staticGround.add(this.add.rectangle(0, 232, 1000000, 10, 0x000, 0).setOrigin(0, 0));
+
+    this.physics.add.collider(player, obstacles);
+    this.physics.add.collider(player, staticGround);
+    this.physics.add.overlap(player, spikes, () => handleGameOver.call(this));
+
+    trail = this.add.particles(0, 0, 'trail_dot', { 
+        scale: { start: 0.6, end: 0 }, alpha: { start: 0.6, end: 0 }, 
+        lifespan: 400, frequency: 15, follow: player, blendMode: 'ADD', tint: playerColor 
+    }).stop().setDepth(100);
+
+    setupUI.call(this);
+    setupPauseUI.call(this);
+    applyColorToWorld(playerColor);
+
+    this.input.on('pointerdown', (p) => {
+        if (isPaused) { backToMenu.call(this); return; }
+        if (isPlaying && !isDead) {
+            if (p.x > 730 && p.y < 70) togglePause.call(this);
+            else if (player.body.touching.down || player.y > 185) player.setVelocityY(jumpForce);
+        }
+    });
+}
+
+function applyColorToWorld(color) {
+    [bgFirstLayer, bgTowersFar, bgTowersNear, bgGrid, groundTile, pauseBtn, player].forEach(l => { if(l) l.setTint(color); });
+    if (pauseText) pauseText.setTint(color);
+    if (trail) trail.setConfig({ tint: color });
+    obstacles.children.each(o => o.setTint(color));
+    spikes.children.each(s => s.setTint(color));
+}
+
+function smoothColorTransition(scene, newColor) {
+    let fromColor = Phaser.Display.Color.IntegerToColor(playerColor);
+    let toColor = Phaser.Display.Color.IntegerToColor(newColor);
+    scene.tweens.addCounter({
+        from: 0, to: 100, duration: 1000,
+        onUpdate: (tween) => {
+            let value = tween.getValue();
+            let interpColor = Phaser.Display.Color.Interpolate.ColorWithColor(fromColor, toColor, 100, value);
+            playerColor = Phaser.Display.Color.GetColor(interpColor.r, interpColor.g, interpColor.b);
+            applyColorToWorld(playerColor);
+        }
+    });
+}
+
+function setupUI() {
+    let hs = {
+        'ЛЕГКИЙ': localStorage.getItem('nd_best_easy') || 0,
+        'СЕРЕДНІЙ': localStorage.getItem('nd_best_med') || 0,
+        'ВАЖКИЙ': localStorage.getItem('nd_best_hard') || 0
+    };
+    menuItems.push(this.add.text(400, 50, 'NEON DASH', { fontSize: '50px', fontStyle: 'bold', fill: '#fff' }).setOrigin(0.5).setDepth(200));
+    colorPhases.forEach((col, i) => {
+        let cb = this.add.image(400 + (i - 2) * 55, 115, 'player_hd').setScale(0.35).setTint(col).setInteractive().setDepth(200);
+        cb.on('pointerdown', () => smoothColorTransition(this, col));
+        menuItems.push(cb);
+    });
+    let rContainer = this.add.container(150, 260).setDepth(200);
+    rContainer.add([
+        this.add.graphics().fillStyle(0x0a0a1a, 0.85).lineStyle(2, 0xffffff, 0.2).fillRoundedRect(-120, -20, 240, 130, 10).strokeRoundedRect(-120, -20, 240, 130, 10),
+        this.add.text(0, 0, 'РЕКОРДИ:', { fontSize: '20px', fontStyle: 'bold', fill: '#0cc' }).setOrigin(0.5),
+        this.add.text(0, 30, 'ЛЕГКИЙ: ' + hs['ЛЕГКИЙ'], { fontSize: '16px', fill: '#eee' }).setOrigin(0.5),
+        this.add.text(0, 55, 'СЕРЕДНІЙ: ' + hs['СЕРЕДНІЙ'], { fontSize: '16px', fill: '#eee' }).setOrigin(0.5),
+        this.add.text(0, 80, 'ВАЖКИЙ: ' + hs['ВАЖКИЙ'], { fontSize: '16px', fill: '#eee' }).setOrigin(0.5)
+    ]);
+    menuItems.push(rContainer);
+    const lvls = [
+        {n:'ЛЕГКИЙ', s:430, bpm: 240, c:0x009999, k:'nd_best_easy', type: 'easy'},
+        {n:'СЕРЕДНІЙ', s:600, bpm: 180, c:0x009900, k:'nd_best_med', type: 'med'},
+        {n:'ВАЖКИЙ', s:800, bpm: 140, c:0x990099, k:'nd_best_hard', type: 'hard'}
+    ];
+    lvls.forEach((l, i) => {
+        let b = this.add.image(550, 220 + (i * 60), 'btn_hd').setScale(0.8).setTint(l.c).setInteractive().setDepth(200);
+        let t = this.add.text(550, 220 + (i * 60), l.n, { fontSize: '20px', fontStyle: 'bold', fill: '#fff' }).setOrigin(0.5).setDepth(201);
+        b.on('pointerdown', () => startGame.call(this, l));
+        menuItems.push(b, t);
+    });
+    scoreText = this.add.text(25, 25, 'SCORE: 0', { fontSize: '28px', fontStyle: 'bold', fill: '#fff' }).setScrollFactor(0).setVisible(false).setDepth(500);
+    pauseBtn = this.add.image(775, 25, 'pause_icon').setOrigin(1, 0).setScrollFactor(0).setDepth(500).setVisible(false).setInteractive();
+}
+
+function setupPauseUI() {
+    pauseUI = this.add.container(0, 0).setDepth(9000).setVisible(false).setScrollFactor(0);
+    let bg = this.add.rectangle(400, 200, 800, 400, 0x000000, 0.9);
+    pauseText = this.add.text(400, 200, 'ПАУЗА\n\nНАТИСНІТЬ БУДЬ-ДЕ ДЛЯ ВИХОДУ', { fontSize: '34px', fontStyle: 'bold', align: 'center' }).setOrigin(0.5);
+    pauseUI.add([bg, pauseText]);
+}
+
+function startGame(l, isRespawn = false) {
+    currentLvl = l; isPlaying = true; isDead = false; isPaused = false;
+    speed = l.s; 
+    menuItems.forEach(item => item.visible = false);
+    scoreText.setVisible(true); pauseBtn.setVisible(true); pauseUI.setVisible(false);
+    this.physics.resume();
+    player.body.setAllowGravity(true).enable = true;
+    player.setPosition(200, 200).setVelocity(speed, 0);
+    nextX = player.x + 800;
+    if (!isRespawn) { score = 0; scoreText.setText('SCORE: 0'); obstacles.clear(true, true); spikes.clear(true, true); this.cameras.main.startFollow(player, true, 1, 0, -200, 0); }
+    trail.start();
+    
+    let step = 0;
+    if (gameMusicTimer) gameMusicTimer.remove();
+    gameMusicTimer = this.time.addEvent({
+        delay: l.bpm, callback: () => {
+            if (isPlaying && !isDead && !isPaused) {
+                let t = audioCtx.currentTime;
+                playOsc(60, 'sine', 0.6, 0.15, t); 
+                playOsc(10000, 'square', 0.04, 0.04, t); 
+                let bF = [41, 49, 55, 37][Math.floor(score/20)%4];
+                playOsc(bF, 'sawtooth', 0.15, 0.2, t); 
+                if (step % 4 === 2) playOsc(200, 'square', 0.1, 0.1, t); 
+                playOsc([440, 523, 659, 783][step % 4], 'sine', 0.05, 0.15, t); 
+                if (step % 8 === 0) playOsc(220, 'triangle', 0.05, 0.8, t); 
+                if (step % 4 === 3) playOsc(5000, 'square', 0.015, 0.02, t); 
+                step++;
+            }
+        }, loop: true
+    });
+}
+
+function backToMenu() {
+    isPaused = false; isPlaying = false; 
+    pauseUI.setVisible(false); scoreText.setVisible(false); pauseBtn.setVisible(false);
+    this.physics.resume(); this.physics.pause(); trail.stop();
+    if (gameMusicTimer) gameMusicTimer.remove();
+    this.cameras.main.stopFollow(); this.cameras.main.setScroll(0);
+    menuItems.forEach(item => item.visible = true);
+    player.setPosition(200, 210).body.setAllowGravity(false).setVelocity(0);
+    applyColorToWorld(playerColor);
+}
+
+function handleGameOver() {
+    if (isDead) return; isDead = true; isPlaying = false; trail.stop();
+    if (gameMusicTimer) gameMusicTimer.remove();
+    this.cameras.main.shake(100, 0.008); player.body.setVelocity(0).enable = false;
+    let b = localStorage.getItem(currentLvl.k) || 0;
+    if (score > b) localStorage.setItem(currentLvl.k, score);
+    this.time.delayedCall(400, () => startGame.call(this, currentLvl, true));
+}
+
+function togglePause() {
+    isPaused = !isPaused;
+    if (isPaused) { this.physics.pause(); trail.stop(); pauseUI.setVisible(true); } 
+    else { this.physics.resume(); trail.start(); pauseUI.setVisible(false); }
+}
+
+function update() {
+    let camX = isPlaying ? this.cameras.main.scrollX : 0;
+    bgTowersFar.tilePositionX = camX * 0.1 + (this.time.now * 0.01);
+    bgTowersNear.tilePositionX = camX * 0.3 + (this.time.now * 0.03);
+    bgGrid.tilePositionX = camX * 0.6;
+    groundTile.tilePositionX = camX;
+
+    if (!isPlaying || isDead || isPaused) return;
+    player.body.setVelocityX(speed);
+    player.angle = player.body.touching.down ? 0 : player.angle + 5;
+    if (player.body.blocked.right) handleGameOver.call(this);
+
+    [obstacles, spikes].forEach(g => g.children.each(o => {
+        if (o && !o.passed && player.x > o.x) { 
+            o.passed = true; score++; scoreText.setText('SCORE: ' + score);
+            if (score > 0 && score % 30 === 0) { 
+                currentPhaseIndex = (currentPhaseIndex + 1) % colorPhases.length; 
+                smoothColorTransition(this, colorPhases[currentPhaseIndex]); 
+            }
+        }
+        if (o && o.x < player.x - 1000) o.destroy();
+    }));
+
+    if (player.x + 900 > nextX) {
+        let rand = Math.random();
+        // ВАЖЛИВО: nextX тепер завжди враховує довжину попереднього об'єкта
+        if (rand < 0.25) {
+            // ГЕНЕРАЦІЯ БЛОКУ
+            let block = obstacles.create(nextX, 230, 'block').setScale(0.5).setOrigin(0.5, 1).setTint(playerColor);
+            block.body.setImmovable(true).setAllowGravity(false);
+            // Додаємо відступ після блоку (мін 450 + рандом)
+            nextX += 450 + Phaser.Math.Between(0, 300);
+        } else {
+            // ГЕНЕРАЦІЯ ШИПІВ
+            let typeRand = Math.random();
+            let count = 1;
+            if (currentLvl.type === 'easy') count = typeRand < 0.8 ? 1 : 2;
+            else if (currentLvl.type === 'med') count = typeRand < 0.5 ? 1 : (typeRand < 0.85 ? 2 : 3);
+            else count = typeRand < 0.25 ? 1 : (typeRand < 0.65 ? 2 : 3);
+
+            for(let i = 0; i < count; i++) {
+                spikes.create(nextX + (i * 42), 230, 'spike').setScale(0.5).setOrigin(0.5, 1).setTint(playerColor).body.setAllowGravity(false).setSize(35, 35).setOffset(22, 45);
+            }
+            // Зсуваємо nextX на довжину пачки шипів + мін безпечний відступ
+            nextX += (count * 42) + 450 + Phaser.Math.Between(0, 300);
+        }
+    }
+}
+</script>
+</body>
+</html>
